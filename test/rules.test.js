@@ -103,3 +103,12 @@ test('the player to the left of the spectator breaks ties', () => {
   const r = toGuessing(4), i = r.players.findIndex(p => p.id === r.spectatorId);
   assert.equal(r.deciderId, r.players[(i + 1) % 4].id);
 });
+test('every guess and every card is kept for the talk afterwards', () => {
+  const r = toGuessing(); place(r, [0]); r.submitAnswer(r.captainId);
+  assert.equal(r.view(guesser(r)).solution, undefined);
+  assert.deepEqual(r.view(guesser(r)).guesses[0].map(c => [c.slot, c.ok]).sort(), [[0, false], [1, true], [2, true], [3, true]]);
+  place(r, [0]); r.submitAnswer(r.captainId);
+  const v = r.view(guesser(r));
+  assert.equal(v.guesses.length, 2); assert.equal(v.cards.length, 5); assert.equal(v.pairs.length, 4);
+  assert.throws(() => r.move(guesser(r), { cardId: v.cards[0].id, to: 0, rot: 0 }), /isn't time/);
+});

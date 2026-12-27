@@ -128,7 +128,7 @@ class Room {
     const g = this.game, b = g.boards[g.order[g.turn]];
     const cards = shuffle([...b.cards, ...Array.from({ length: this.extra }, () => this.draw())])
       .map(c => ({ id: c.id, words: c.words, rot: crypto.randomInt(4), slot: null, locked: false }));
-    g.round = { cards, attempt: 1, removed: 0, activity: null, outcome: null };
+    g.round = { cards, attempt: 1, removed: 0, activity: null, outcome: null, guesses: [] };
     this.phase = 'guessing';
   }
 
@@ -176,6 +176,7 @@ class Room {
     const placed = r.cards.filter(c => c.slot !== null);
     need(placed.length === 4, 'Place four cards first.');
     const right = placed.filter(c => b.cards[c.slot].id === c.id && b.cards[c.slot].rot === c.rot);
+    (r.guesses ||= []).push(placed.map(c => ({ id: c.id, slot: c.slot, rot: c.rot, ok: right.includes(c) })));
     if (r.attempt === 1 && right.length < 4) {
       for (const c of placed) if (right.includes(c)) c.locked = true; else c.slot = null;
       r.attempt = 2; r.removed = 4 - right.length; r.activity = null;
@@ -221,12 +222,12 @@ class Room {
       const b = g.boards[this.spectatorId], r = g.round;
       Object.assign(v, {
         spectatorId: this.spectatorId, captainId: this.captainId, deciderId: this.deciderId, turn: g.turn, turns: g.order.length,
-        total: this.total(), clues: b.clues,
+        total: this.total(), clues: b.clues, guesses: r.guesses || [],
       });
       if (this.phase === 'guessing') {
         v.round = { cards: r.cards, attempt: r.attempt, removed: r.removed, activity: r.activity };
         if (id === this.spectatorId) v.pairs = [0, 1, 2, 3].map(e => pairAt(b.cards, e));
-      } else { v.outcome = r.outcome; v.solution = b.cards; }
+      } else { v.outcome = r.outcome; v.solution = b.cards; v.cards = r.cards; v.pairs = [0, 1, 2, 3].map(e => pairAt(b.cards, e)); }
     }
     if (this.phase === 'final') {
       v.total = this.total(); v.best = g.order.length * PERFECT;

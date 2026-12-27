@@ -120,7 +120,7 @@ function quiltHTML(clues) {
 }
 function turnBoard(q) {
   boardTurn = q;
-  const b = $('.quilt'); if (b) b.style.transform = `rotate(${q * 90}deg)`;
+  $$('.quilt').forEach(b => b.style.transform = `rotate(${q * 90}deg)`);
   $$('.ribbon').forEach(r => r.classList.toggle('on', mod4(+r.dataset.edge + q) === 0));
   upright();
 }
@@ -264,11 +264,13 @@ function guessing(fresh) {
         ${watching ? `<p class="note">Watch, but don't talk or react. They have to work it out from your clues.</p>` : `<p class="soft">Drag a card onto the board, or tap a card and then a spot. Tap its arrow to turn it. ${st.extra === 1 ? "One card doesn't" : `${st.extra} cards don't`} belong. If you can't agree, ${st.deciderId === st.you ? 'you decide' : `${esc(player(st.deciderId).name)} decides`}.</p>`}
         <div class="tray" data-tray></div><p class="act" aria-live="polite"></p>
         ${watching ? `<h2>What you wrote</h2><ul class="pairs">${st.pairs.map((p, e) => `<li><span>${esc(p[0])} + ${esc(p[1])}</span><b>${esc(st.clues[e])}</b></li>`).join('')}</ul>` : ''}
-        <div id="submit"></div></div></div>`;
+        <div id="submit"></div>
+        ${st.guesses.length ? `<details class="mini"><summary>Look at your first guess</summary>${quiltHTML(st.clues)}</details>` : ''}</div></div>`;
+    if (st.guesses.length) fillBoard($('.mini'), st.guesses[0], r.cards);
     turnBoard(boardTurn);
   }
   // Keep each card's element between updates so turns animate and focus survives.
-  const els = new Map($$('.card:not(.ghost)', app).map(e => [e.dataset.id, e]));
+  const els = new Map($$('.card[data-id]', app).map(e => [e.dataset.id, e]));
   if (selected && !r.cards.some(c => c.id === selected && !c.locked)) selected = null;
   const focus = document.activeElement;
   r.cards.forEach((c, i) => {
@@ -293,7 +295,7 @@ function guessing(fresh) {
   const tray = $('.tray'), loose = r.cards.filter(c => c.slot === null);
   const hint = $('.hint', tray); if (hint) hint.remove();
   if (!loose.length) tray.insertAdjacentHTML('beforeend', '<p class="hint">All cards are on the board.</p>');
-  $$('.slot').forEach(s => s.classList.toggle('can', !!selected && !r.cards.some(c => c.locked && c.slot === +s.dataset.slot)));
+  $$('.slot').filter(s => !s.closest('.mini')).forEach(s => s.classList.toggle('can', !!selected && !r.cards.some(c => c.locked && c.slot === +s.dataset.slot)));
   $('.act').textContent = r.activity || '';
   const placed = r.cards.length - loose.length, box = $('#submit');
   const html = captain ? `<button class="main" id="answer" style="width:100%" ${placed < 4 ? 'disabled' : ''}>${placed < 4 ? `Place ${4 - placed} more to submit` : r.attempt === 1 ? 'Submit answer' : 'Submit final answer'}</button>`
@@ -301,20 +303,50 @@ function guessing(fresh) {
   if (box._html !== html) { box.innerHTML = box._html = html; if ($('#answer')) $('#answer').onclick = () => act('answer'); }
 }
 
+// Fill a read-only board. Nothing on it can be dragged or turned.
+function fillBoard(root, placed, words) {
+  for (const c of placed) {
+    const i = words.findIndex(w => w.id === c.id), el = cardEl(words[i], COLORS[i]);
+    delete el.dataset.id; setQuarter(el, c.rot);
+    if (c.missed) el.classList.add('missed');
+    if (c.ok !== undefined) el.insertAdjacentHTML('beforeend', `<div class="mark ${c.ok ? '' : 'no'}" role="img" aria-label="${c.ok ? 'Right' : 'Wrong'}">${c.ok ? '✓' : '✕'}</div>`);
+    $(`[data-slot="${c.slot}"]`, root).append(el);
+  }
+}
+let shown = 0, revealed = false;       // which guess is on the board (or 'answer'); personal to each viewer
 function result(fresh) {
   if (!fresh && $('#nextBox')) return nextBox();
-  const o = st.outcome, all = o.points >= 4, who = st.spectatorId === st.you ? 'your' : `${player(st.spectatorId).name}'s`;
+  const o = st.outcome, all = o.points >= 4;
+  shown = Math.max(0, st.guesses.length - 1); revealed = false;
   const title = o.points === 6 ? 'Congratulations! Perfect on the first try.' : all ? 'Congratulations! You got it on the second try.' : o.points ? 'Some of it held together.' : 'It came apart this time.';
-  const detail = o.points === 6 ? '4 cards plus a 2-point bonus.' : all ? 'All 4 cards correct.' : `${o.points} of 4 cards correct. Here's how ${esc(who)} quilt really went.`;
-  app.innerHTML = `<div class="play"><div class="head"><h1>${title}</h1></div>${quiltHTML(st.clues)}
-    <div class="stack"><div class="points">+${o.points}</div><p>${detail}</p><p class="note">Team score ${st.total} after ${st.turn + 1} of ${st.turns} quilts.</p><div id="nextBox"></div></div></div>`;
-  st.solution.forEach((c, i) => {
-    const el = cardEl(c, COLORS[i]), ok = o.correct.includes(i); setQuarter(el, c.rot);
-    el.insertAdjacentHTML('beforeend', `<div class="mark ${ok ? '' : 'no'}" role="img" aria-label="${ok ? 'You got this one' : 'You missed this one'}">${ok ? '✓' : '✕'}</div>`);
-    $(`[data-slot="${i}"]`).append(el);
-  });
-  turnBoard(boardTurn); nextBox();
+  const detail = o.points === 6 ? '4 cards plus a 2-point bonus.' : all ? 'All 4 cards correct.' : `${o.points} of 4 cards correct.`;
+  app.innerHTML = `<div class="play"><div class="head"><h1>${title}</h1><p class="soft">${detail} Team score ${st.total} after ${st.turn + 1} of ${st.turns} quilts.</p></div>
+    <div id="shownBoard"></div>
+    <div class="stack"><div class="points">+${o.points}</div><div id="views" class="stack"></div><div id="nextBox"></div></div></div>`;
+  showResult(); nextBox();
   if (all) confetti();
+}
+function showResult() {
+  const all = st.outcome.points >= 4, answer = shown === 'answer', last = st.guesses.length - 1;
+  const right = new Set((st.guesses[last] || []).filter(c => c.ok).map(c => c.id));
+  const placed = answer ? st.solution.map((c, slot) => ({ id: c.id, rot: c.rot, slot, ok: right.has(c.id) || undefined, missed: !right.has(c.id) })) : st.guesses[shown] || [];
+  const names = st.guesses.map((g, i) => all && i === last ? 'Winning answer' : i === 0 ? 'First guess' : 'Second guess');
+  const board = $('#shownBoard'), views = $('#views');
+  board.innerHTML = `<h2 class="cap">${answer ? 'Correct answer' : names[shown] || ''}</h2>${quiltHTML(st.clues)}`;
+  fillBoard(board, placed, st.cards);
+  const left = st.cards.filter(c => !placed.some(p => p.id === c.id)), known = answer || (all && shown === last);
+  views.innerHTML = `${names.length > 1 || revealed ? `<div class="row" role="group" aria-label="Choose what to look at">${names.map((n, i) => `<button data-show="${i}" aria-pressed="${shown === i}">${n}</button>`).join('')}${revealed ? `<button data-show="answer" aria-pressed="${answer}">Correct answer</button>` : ''}</div>` : ''}
+    ${!all && !revealed ? `<p class="soft">Talk it over first if you like. This only shows the answer on your screen.</p><button class="main" data-show="answer">Show correct answer</button>` : ''}
+    ${answer ? `<p class="note">The outlined cards are the ones you missed.</p>` : ''}
+    <h3>${known ? (left.length === 1 ? "The extra card that didn't belong" : "The extra cards that didn't belong") : 'Not on the board'}</h3><div class="tray"></div>
+    ${known ? `<h3>The pairs</h3><ul class="pairs">${st.pairs.map((p, e) => `<li><span>${esc(p[0])} + ${esc(p[1])}</span><b>${esc(st.clues[e])}</b></li>`).join('')}</ul>` : ''}`;
+  left.forEach(c => { const el = cardEl(c, COLORS[st.cards.indexOf(c)]); delete el.dataset.id; setQuarter(el, c.rot); $('.tray', views).append(el); });
+  $$('[data-show]', views).forEach(b => b.onclick = () => {
+    shown = b.dataset.show === 'answer' ? 'answer' : +b.dataset.show;
+    if (shown === 'answer') revealed = true;
+    showResult();
+  });
+  turnBoard(boardTurn);
 }
 function nextBox() {
   const last = st.turn + 1 === st.turns;
