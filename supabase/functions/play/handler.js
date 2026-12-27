@@ -55,7 +55,7 @@ const auth = (room, token) => {
   if (!p) throw gone("You're no longer in this room.");
   return p;
 };
-const seat = (room, d) => { const p = room.addPlayer(d.name, d.key); p.connected = true; return p; };
+const seat = (room, d) => { const p = room.addPlayer(d.name, d.key, d.seen); p.connected = true; return p; };
 const view = (room, id, version) => ({ ...room.view(id), version });
 
 export async function handle(d, store) {

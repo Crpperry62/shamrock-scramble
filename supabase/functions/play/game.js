@@ -1,6 +1,6 @@
 // Pure game rules. No networking in here, so every rule can be tested directly.
 import crypto from 'node:crypto';
-import WORDS from './words.js';
+import CARDS from './cards.js';
 
 const MIN_PLAYERS = 3, MAX_PLAYERS = 6;
 const NUDGE_AFTER = 30_000, NUDGE_REST = 20_000;   // when nudging unlocks, and the gap between nudges
@@ -49,14 +49,17 @@ class Room {
     this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby';
     this.extra = 1;                           // cards mixed in before guessing; more is harder
     this.last = null;                         // the one person everybody is waiting for, if there is one
-    this.pool = []; this.records = []; this.game = null;
+    this.deck = [];                           // card numbers still to deal, already shuffled
+    this.used = [];                           // card numbers these players have had, oldest first
+    this.records = []; this.game = null;
     this.channel = 'crosspatch-' + uid();     // Realtime topic, told only to people in the room
   }
   static from(state) { return Object.assign(new Room(state.code), state); }
   player(id) { return this.players.find(p => p.id === id); }
 
   // key is a private random id from the player's device, so a repeated join finds the seat it already has.
-  addPlayer(rawName, rawKey) {
+  // seen lists the cards that device has had in other rooms, oldest first.
+  addPlayer(rawName, rawKey, seen) {
     const key = typeof rawKey === 'string' && rawKey.length >= 16 ? rawKey.slice(0, 64) : null;
     const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 16);
     need(name, 'Enter your name.');
@@ -71,6 +74,10 @@ class Room {
     need(this.players.length < MAX_PLAYERS, `That room is full (${MAX_PLAYERS} players).`);
     const p = { id: uid(), token: crypto.randomBytes(18).toString('hex'), key, name, connected: false };
     this.players.push(p);
+    if (Array.isArray(seen)) {
+      const more = new Set(seen.slice(-CARDS.length).filter(n => Number.isInteger(n) && CARDS[n]));
+      this.used = [...[...more].filter(n => !this.used.includes(n)), ...this.used];
+    }
     if (!this.hostId) this.hostId = p.id;
     return p;
   }
@@ -90,17 +97,23 @@ class Room {
     }
   }
 
+  // Purely random, from the cards these players haven't had. When too few are left, the oldest come back.
+  shuffleDeck(count) {
+    const used = this.used.slice(Math.max(0, count - (CARDS.length - this.used.length)));
+    this.used = used; this.deck = shuffle(CARDS.map((_, n) => n).filter(n => !used.includes(n)));
+  }
   draw() {
-    if (this.pool.length < 4) this.pool = shuffle(WORDS);
-    return { id: uid(), words: this.pool.splice(0, 4), rot: crypto.randomInt(4) };
+    if (!this.deck.length) this.shuffleDeck(1);
+    const n = this.deck.pop(); this.used.push(n);
+    return { id: uid(), n, words: CARDS[n], rot: crypto.randomInt(4) };
   }
 
   start(byId) {
     need(byId === this.hostId, 'Only the host can start.');
     need(this.phase === 'lobby', 'The game has already started.');
     need(this.players.length >= MIN_PLAYERS, `You need at least ${MIN_PLAYERS} players.`);
-    // Reshuffle up front so that no word can appear twice in one game.
-    if (this.pool.length < this.players.length * (4 + this.extra) * 4) this.pool = shuffle(WORDS);
+    // Shuffle once, up front, with enough for the whole game, so nothing can appear twice in it.
+    this.shuffleDeck(this.players.length * (4 + this.extra));
     const boards = {};
     for (const p of this.players) {
       // Each card keeps one color on every screen. Dealt at random, so a color never hints at a spot.
@@ -136,7 +149,7 @@ class Room {
   beginRound() {
     const g = this.game, b = g.boards[g.order[g.turn]];
     const cards = shuffle([...b.cards, ...Array.from({ length: this.extra }, (_, i) => ({ ...this.draw(), color: b.spare?.[i] }))])
-      .map(c => ({ id: c.id, words: c.words, color: c.color, rot: crypto.randomInt(4), slot: null, locked: false }));
+      .map(c => ({ id: c.id, n: c.n, words: c.words, color: c.color, rot: crypto.randomInt(4), slot: null, locked: false }));
     g.round = { cards, attempt: 1, removed: 0, activity: null, outcome: null, guesses: [], agreed: [] };
     this.phase = 'guessing';
   }

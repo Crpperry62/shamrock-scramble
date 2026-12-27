@@ -25,7 +25,7 @@ To use a new Supabase project, run `supabase/migrations/` there, deploy the func
 
 ## Change things
 
-- Words: `supabase/functions/play/words.js` (then redeploy the function)
+- Cards and words: `supabase/functions/play/cards.js` (then redeploy the function)
 - Rules and scoring: `supabase/functions/play/game.js`
 - Look: `web/style.css`
 

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { Room, clueProblem, pairAt } from '../supabase/functions/play/game.js';
-import WORDS from '../supabase/functions/play/words.js';
+import CARDS from '../supabase/functions/play/cards.js';
+const WORDS = CARDS.flat();
 
 function setup(n = 3) {
   const r = new Room('TEST');
@@ -26,7 +27,7 @@ function place(r, spin = []) {
 test('word list is unique, short, and covers a full table', () => {
   assert.equal(new Set(WORDS.map(w => w.toLowerCase())).size, WORDS.length);
   assert.deepEqual(WORDS.filter(w => w.length > 10), []);
-  assert.ok(WORDS.length >= 6 * 5 * 4);
+  assert.equal(CARDS.length, 200); assert.ok(CARDS.every(c => c.length === 4));
 });
 test('3 to 6 players', () => {
   const r = setup(2); assert.throws(() => r.start(r.hostId), /at least 3/);
@@ -153,4 +154,27 @@ test('a card keeps its color from writing to the result, and no two on a board m
   for (const c of dealt) assert.equal(v.find(x => x.id === c.id).color, c.color);
   assert.equal(new Set(v.map(c => c.color)).size, 7);
   place(r); send(r); assert.deepEqual(r.view(guesser(r)).cards.map(c => c.color), v.map(c => c.color));
+});
+const playAll = r => {
+  r.start(r.hostId); const out = Object.values(r.game.boards).flatMap(b => b.cards.map(c => c.n));
+  for (const p of r.players) r.submitClues(p.id, ['zq1', 'zq2', 'zq3', 'zq4']);
+  for (let t = 0; t < r.players.length; t++) {
+    out.push(...r.game.round.cards.filter(c => !r.game.boards[r.spectatorId].cards.some(x => x.id === c.id)).map(c => c.n));
+    place(r); send(r); r.next(r.hostId);
+  }
+  r.again(r.hostId); return out;
+};
+test('no card repeats in a room until the deck has nearly run out, then the oldest return', () => {
+  const r = setup(3), games = Array.from({ length: 13 }, () => playAll(r));
+  assert.equal(new Set(games.flat()).size, 195);            // 13 games of 15 cards, all different
+  const next = playAll(r); assert.equal(new Set(next).size, 15);
+  const left = [...Array(200).keys()].filter(n => !games.flat().includes(n));
+  assert.ok(next.every(n => left.includes(n) || games[0].includes(n)));
+});
+test('cards seen in other rooms are avoided, and junk lists are harmless', () => {
+  const r = new Room('TEST'), a = Array.from({ length: 100 }, (_, i) => i), b = Array.from({ length: 80 }, (_, i) => i + 60);
+  [a, b, [-1, 1.5, 'x', null, 999, {}]].forEach((s, i) => r.addPlayer('P' + i, null, s).connected = true);
+  assert.equal(r.used.length, 140); assert.ok(playAll(r).every(n => n >= 140));
+  const all = new Room('TEST'); for (let i = 0; i < 6; i++) all.addPlayer('P' + i, null, [...Array(200).keys()]).connected = true;
+  all.setExtra(all.hostId, 3); const g = playAll(all); assert.equal(new Set(g).size, 42);
 });

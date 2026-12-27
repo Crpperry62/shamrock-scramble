@@ -20,6 +20,13 @@ const store = {
 // Private to this device. Lets the game see that a repeated join is the same person.
 const deviceKey = store.get('xp-device') || [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
 store.set('xp-device', deviceKey);
+// Cards this device has had, oldest first, so a new room can deal different ones.
+function noteCards() {
+  const now = [...(st.board ? st.board.cards : []), ...(st.round ? st.round.cards : [])].map(c => c.n).filter(Number.isInteger);
+  if (!now.length) return;
+  const old = store.get('xp-cards') || [], fresh = now.filter(n => !old.includes(n));
+  if (fresh.length) store.set('xp-cards', [...old, ...fresh].slice(-150));
+}
 function remember(v) { me = v; store.set('xp', v, sessionStorage); store.set('xp', v); }
 
 /* ---------- network ---------- */
@@ -43,7 +50,7 @@ function apply(v, mine) {
   if (!me || v.code !== me.code || (st && v.version < st.version)) return;
   if (pending && !mine) return;               // our own newer move is still on its way
   const before = st;
-  st = v; st.at = Date.now(); listen(); render(); feelNudge(); noticeSubmits(before);
+  st = v; st.at = Date.now(); listen(); render(); feelNudge(); noticeSubmits(before); noteCards();
 }
 // Actions run one at a time, in order, so quick turns can't overtake each other.
 function act(type, extra) {
@@ -241,7 +248,7 @@ function home() {
     if (!name) { toast('Enter your name first.'); return $('#name').focus(); }
     if (kind === 'join' && !room) { toast('Enter the room code.'); return $('#code').focus(); }
     lock(true);
-    try { remember(await post({ do: kind, name, code: room, key: deviceKey })); connect(); } catch (e) { lock(false); toast(e.message); }
+    try { remember(await post({ do: kind, name, code: room, key: deviceKey, seen: store.get('xp-cards') || [] })); connect(); } catch (e) { lock(false); toast(e.message); }
   };
   $('form', app).onsubmit = e => { e.preventDefault(); enter('join'); };
   $('#create').onclick = () => enter('create');
