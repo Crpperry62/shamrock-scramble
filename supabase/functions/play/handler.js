@@ -55,7 +55,7 @@ const auth = (room, token) => {
   if (!p) throw gone("You're no longer in this room.");
   return p;
 };
-const seat = (room, name) => { const p = room.addPlayer(name); p.connected = true; return p; };
+const seat = (room, d) => { const p = room.addPlayer(d.name, d.key); p.connected = true; return p; };
 const view = (room, id, version) => ({ ...room.view(id), version });
 
 export async function handle(d, store) {
@@ -64,7 +64,7 @@ export async function handle(d, store) {
 
   if (d.do === 'create') {
     for (let i = 0; i < 10; i++) {
-      const room = new Room(newCode()), p = seat(room, d.name);
+      const room = new Room(newCode()), p = seat(room, d);
       if (!await store.insert(room.code, room)) continue;
       await store.seen(room.code, p.id, Date.now());
       return { code: room.code, token: p.token, name: p.name };
@@ -73,7 +73,7 @@ export async function handle(d, store) {
   }
   if (d.do === 'join') {
     let joined;
-    const { out: p } = await change(store, code, new RuleError("There's no room with that code."), r => joined = seat(r, d.name));
+    const { out: p } = await change(store, code, new RuleError("There's no room with that code."), r => joined = seat(r, d));
     await store.seen(code, joined.id, Date.now());
     return { code, token: p.token, name: p.name };
   }

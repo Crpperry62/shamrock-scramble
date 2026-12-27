@@ -55,18 +55,21 @@ class Room {
   static from(state) { return Object.assign(new Room(state.code), state); }
   player(id) { return this.players.find(p => p.id === id); }
 
-  addPlayer(rawName) {
+  // key is a private random id from the player's device, so a repeated join finds the seat it already has.
+  addPlayer(rawName, rawKey) {
+    const key = typeof rawKey === 'string' && rawKey.length >= 16 ? rawKey.slice(0, 64) : null;
     const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 16);
     need(name, 'Enter your name.');
     const same = this.players.find(p => p.name.toLowerCase() === name.toLowerCase());
+    if (same && key && same.key === key) return same;
     if (same) {               // dropped out and came back on another device
       need(!same.connected, 'Someone in this room already has that name.');
-      same.token = crypto.randomBytes(18).toString('hex');
+      same.token = crypto.randomBytes(18).toString('hex'); same.key = key;
       return same;
     }
     need(this.phase === 'lobby', 'That game has already started. Ask the host to let you in next game.');
     need(this.players.length < MAX_PLAYERS, `That room is full (${MAX_PLAYERS} players).`);
-    const p = { id: uid(), token: crypto.randomBytes(18).toString('hex'), name, connected: false };
+    const p = { id: uid(), token: crypto.randomBytes(18).toString('hex'), key, name, connected: false };
     this.players.push(p);
     if (!this.hostId) this.hostId = p.id;
     return p;

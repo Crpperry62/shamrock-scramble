@@ -17,6 +17,9 @@ const store = {
   get(k, s = localStorage) { try { return JSON.parse(s.getItem(k)); } catch { return null; } },
   set(k, v, s = localStorage) { try { v === null ? s.removeItem(k) : s.setItem(k, JSON.stringify(v)); } catch {} },
 };
+// Private to this device. Lets the game see that a repeated join is the same person.
+const deviceKey = store.get('xp-device') || [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+store.set('xp-device', deviceKey);
 function remember(v) { me = v; store.set('xp', v, sessionStorage); store.set('xp', v); }
 
 /* ---------- network ---------- */
@@ -230,15 +233,19 @@ function home() {
       <button type="button" id="create">Start a new room</button>
       <p class="soft">3 to 6 players. No account needed.</p>
     </form></div>`;
+  let busy = false;             // one tap is enough: stay locked until the room opens or joining fails
+  const lock = on => { busy = on; $$('.home button').forEach(b => b.disabled = on); };
   const enter = async (kind) => {
+    if (busy) return;
     const name = $('#name').value.trim(), room = $('#code').value.trim();
     if (!name) { toast('Enter your name first.'); return $('#name').focus(); }
     if (kind === 'join' && !room) { toast('Enter the room code.'); return $('#code').focus(); }
-    try { remember(await post({ do: kind, name, code: room })); connect(); } catch (e) { toast(e.message); }
+    lock(true);
+    try { remember(await post({ do: kind, name, code: room, key: deviceKey })); connect(); } catch (e) { lock(false); toast(e.message); }
   };
   $('form', app).onsubmit = e => { e.preventDefault(); enter('join'); };
   $('#create').onclick = () => enter('create');
-  if ($('#back')) $('#back').onclick = () => { remember(old); connect(); };
+  if ($('#back')) $('#back').onclick = () => { if (busy) return; lock(true); remember(old); connect(); };
 }
 
 function lobby() {

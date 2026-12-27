@@ -57,3 +57,10 @@ test('if the last person to agree drops out, the answer still goes in', async ()
   t.raw.seen[views[c].you] = 0;
   const v = await t.view(a); if (v.guesses.length === 0) assert.equal((await t.view(a)).guesses.length, 1);
 });
+test('joining twice from one device gives one seat, but a different person still needs their own name', async () => {
+  const t = await table(1), code = t.who[0].code, key = 'k'.repeat(32), join = k => handle({ do: 'join', code, name: 'Sam', key: k }, t.store);
+  const both = await Promise.all([join(key), join(key)]), later = await join(key);
+  assert.equal(both[0].token, both[1].token); assert.equal(later.token, both[0].token);
+  const v = await t.view(0); assert.equal(v.players.length, 2); assert.ok(!JSON.stringify(v).includes(key));
+  for (const k of ['z'.repeat(32), undefined, '']) await assert.rejects(join(k), /already has that name/);
+});
