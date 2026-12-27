@@ -45,3 +45,15 @@ test('host passes on when they disappear, and they can rejoin by name', async ()
   assert.equal((await handle({ do: 'view', ...back }, t.store)).you, old);
   await assert.rejects(handle({ do: 'join', code: t.who[0].code, name: 'P1' }, t.store), /already has that name/);
 });
+test('if the last person to agree drops out, the answer still goes in', async () => {
+  const t = await table(4); await t.act(0, 'start');
+  for (let i = 0; i < 4; i++) await t.act(i, 'clues', { clues });
+  const views = await Promise.all([0, 1, 2, 3].map(i => t.view(i)));
+  const [a, b, c] = [0, 1, 2, 3].filter(i => views[i].you !== views[i].spectatorId), cards = views[a].round.cards;
+  for (let s = 0; s < 4; s++) await t.act(a, 'move', { cardId: cards[s].id, to: s, rot: 0 });
+  const layout = (await t.view(a)).round.cards.filter(x => x.slot !== null).map(x => `${x.slot}:${x.id}:${x.rot}`).sort().join(' ');
+  await t.act(a, 'agree', { yes: true, layout }); await t.act(b, 'agree', { yes: true, layout });
+  assert.equal((await t.view(a)).guesses.length, 0);
+  t.raw.seen[views[c].you] = 0;
+  const v = await t.view(a); if (v.guesses.length === 0) assert.equal((await t.view(a)).guesses.length, 1);
+});

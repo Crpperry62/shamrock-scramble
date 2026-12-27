@@ -13,10 +13,11 @@ const actions = {
   clues: (r, p, d) => r.submitClues(p.id, d.clues),
   edit: (r, p) => r.editClues(p.id),
   move: (r, p, d) => r.move(p.id, d),
-  answer: (r, p) => r.submitAnswer(p.id),
+  agree: (r, p, d) => r.agree(p.id, d),
   next: (r, p) => r.next(p.id),
   again: (r, p) => r.again(p.id),
   extra: (r, p, d) => r.setExtra(p.id, d.n),
+  nudge: (r, p) => r.nudge(p.id),
   leave: (r, p) => r.removePlayer(p.id),
   host: (r, p, d) => {
     if (p.id !== r.hostId || !r.player(d.id)) throw new RuleError('Only the host can do that.');
@@ -40,6 +41,7 @@ async function change(store, code, missing, fn) {
   for (let i = 0; i < 15; i++) {
     const { room, version } = await loadRoom(store, code, missing);
     const out = fn(room);
+    room.trackLast();
     if (await store.save(code, version, room)) {
       await store.notify(room.channel, version + 1);
       return { room, version: version + 1, out };
@@ -84,6 +86,11 @@ export async function handle(d, store) {
       ({ room, version } = await change(store, code, closed, r => {
         const q = auth(r, d.token); q.connected = true;
         if (!r.player(r.hostId).connected) r.passHost();
+      }));
+    } else if (room.settled || room.straggler !== (room.last ? room.last.id : null)) {   // someone we were waiting for dropped out
+      ({ room, version } = await change(store, code, closed, r => {
+        auth(r, d.token).connected = true;
+        if (r.settled) r.checkAnswer();
       }));
     } else if (wasAway) await store.notify(room.channel, version + 1);
     return view(room, p.id, version);

@@ -3,6 +3,7 @@ const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [..
 const app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const COLORS = ['var(--gold)', 'var(--coral)', 'var(--mint)', 'var(--sky)', 'var(--lilac)', 'var(--lime)', 'var(--sand)'];
+const colorOf = (card, i) => COLORS[card.color ?? i];
 const TURN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 3v5h-5"/></svg>';
 const mod4 = n => ((n % 4) + 4) % 4;
 
@@ -38,7 +39,7 @@ let queue = Promise.resolve(), pending = 0, loading = false, again = false, last
 function apply(v, mine) {
   if (!me || v.code !== me.code || (st && v.version < st.version)) return;
   if (pending && !mine) return;               // our own newer move is still on its way
-  st = v; listen(); render();
+  st = v; st.at = Date.now(); listen(); render(); feelNudge();
 }
 // Actions run one at a time, in order, so quick turns can't overtake each other.
 function act(type, extra) {
@@ -158,8 +159,47 @@ function render() {
   $('#where').textContent = `Room ${st.code}`;
   history.replaceState(null, '', '/?room=' + st.code);
   ({ lobby, writing, guessing, result, final })[st.phase](fresh);
+  nudgeBox();
   if (fresh && newBoard) scrollTo(0, 0);
 }
+
+/* ---------- waiting on one person ---------- */
+function nudgeBox() {
+  const box = st && $('.nudge', app); if (!box) return;
+  const l = st.last;
+  if (!l) { if (box._for) { box.innerHTML = ''; box._for = null; } return; }
+  const mine = l.id === st.you, name = player(l.id).name, gap = Date.now() - st.at;
+  if (box._for !== l.id) {
+    box._for = l.id;
+    box.innerHTML = `<div class="note row"><span>${mine ? "Everyone's waiting for you" : `Waiting for ${esc(name)}`}</span><b class="clock"></b>${mine ? '' : '<button class="main"></button>'}</div>`;
+    if (!mine) $('button', box).onclick = () => { st.last.nudgeIn = 20_000 + Date.now() - st.at; nudgeBox(); act('nudge'); };
+  }
+  const secs = Math.floor((l.waited + gap) / 1000), wait = Math.ceil((l.nudgeIn - gap) / 1000), b = $('button', box);
+  $('.clock', box).textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  if (b) { b.disabled = wait > 0; b.textContent = wait > 0 ? `Nudge in ${wait}s` : `Nudge ${name}`; }
+}
+setInterval(nudgeBox, 500);
+let felt = null;
+function feelNudge() {
+  const l = st && st.last;
+  if (!l || l.id !== st.you || !l.nudge || l.nudge === felt || l.nudgedAgo > 30_000) return;
+  felt = l.nudge;
+  toast(`👋 ${l.by} nudged you!`);
+  app.classList.remove('shake'); void app.offsetWidth; app.classList.add('shake');
+  if (navigator.vibrate) navigator.vibrate([90, 60, 90]);
+  if (document.hidden) document.title = "👋 It's your turn!";
+  try {                                       // two soft notes; some browsers may block sound
+    const a = new (window.AudioContext || window.webkitAudioContext)();
+    [523, 784].forEach((f, i) => {
+      const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + i * .16;
+      o.frequency.value = f; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.12, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .3);
+      o.connect(g).connect(a.destination); o.start(t); o.stop(t + .32);
+    });
+    setTimeout(() => a.close(), 900);
+  } catch {}
+}
+const pageTitle = document.title;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = pageTitle; });
 
 function home() {
   if (!ready) { app.innerHTML = '<div class="stack"><h1>Almost there</h1><p>Add your Supabase project URL and publishable key to <b>config.js</b>, then reload.</p></div>'; return; }
@@ -223,8 +263,8 @@ function writing(fresh) {
       <div class="stack">${done ? '<button id="edit">Change my clues</button>' : `<form class="clues" novalidate>${st.board.pairs.map((p, e) =>
         `<label><span>${esc(p[0])} + ${esc(p[1])}</span><input data-e="${e}" maxlength="20" autocomplete="off" autocapitalize="words" spellcheck="true" value="${esc(clues[e])}" enterkeyhint="${e < 3 ? 'next' : 'done'}"><span class="err"></span></label>`).join('')}
         <button class="main">Submit clues</button></form>`}
-        <h2>Who's ready</h2><ul class="people" id="ready"></ul></div></div>`;
-    st.board.cards.forEach((c, i) => { const el = cardEl(c, COLORS[i]); setQuarter(el, c.rot); $(`[data-slot="${i}"]`).append(el); });
+        <h2>Who's ready</h2><ul class="people" id="ready"></ul><div class="nudge"></div></div></div>`;
+    st.board.cards.forEach((c, i) => { const el = cardEl(c, colorOf(c, i)); setQuarter(el, c.rot); $(`[data-slot="${i}"]`).append(el); });
     turnBoard(boardTurn);
     if (done) $('#edit').onclick = () => act('edit');
     else {
@@ -254,7 +294,7 @@ function writing(fresh) {
 }
 
 function guessing(fresh) {
-  const watching = st.you === st.spectatorId, captain = st.you === st.captainId, who = player(st.spectatorId).name, r = st.round;
+  const watching = st.you === st.spectatorId, who = player(st.spectatorId).name, r = st.round;
   if (fresh) {
     app.innerHTML = `<div class="play"><div class="head"><h1>${watching ? 'Your friends are rebuilding your quilt' : `Rebuild ${esc(who)}'s quilt`}</h1>
         <p class="soft">Quilt ${st.turn + 1} of ${st.turns}. Team score ${st.total}.</p></div>
@@ -264,7 +304,7 @@ function guessing(fresh) {
         ${watching ? `<p class="note">Watch, but don't talk or react. They have to work it out from your clues.</p>` : `<p class="soft">Drag a card onto the board, or tap a card and then a spot. Tap its arrow to turn it. ${st.extra === 1 ? "One card doesn't" : `${st.extra} cards don't`} belong. If you can't agree, ${st.deciderId === st.you ? 'you decide' : `${esc(player(st.deciderId).name)} decides`}.</p>`}
         <div class="tray" data-tray></div><p class="act" aria-live="polite"></p>
         ${watching ? `<h2>What you wrote</h2><ul class="pairs">${st.pairs.map((p, e) => `<li><span>${esc(p[0])} + ${esc(p[1])}</span><b>${esc(st.clues[e])}</b></li>`).join('')}</ul>` : ''}
-        <div id="submit"></div>
+        <div id="submit" class="stack"></div><div class="nudge"></div>
         ${st.guesses.length ? `<details class="mini"><summary>Look at your first guess</summary>${quiltHTML(st.clues)}</details>` : ''}</div></div>`;
     if (st.guesses.length) fillBoard($('.mini'), st.guesses[0], r.cards);
     turnBoard(boardTurn);
@@ -276,7 +316,7 @@ function guessing(fresh) {
   r.cards.forEach((c, i) => {
     let el = els.get(c.id);
     if (!el) {
-      el = cardEl(c, COLORS[i]);
+      el = cardEl(c, colorOf(c, i));
       if (!watching && !c.locked) {
         el.classList.add('live'); el.tabIndex = 0; el.setAttribute('role', 'button');
         el.setAttribute('aria-label', `Card: ${c.words.join(', ')}. Enter to pick up, R to turn.`);
@@ -298,15 +338,20 @@ function guessing(fresh) {
   $$('.slot').filter(s => !s.closest('.mini')).forEach(s => s.classList.toggle('can', !!selected && !r.cards.some(c => c.locked && c.slot === +s.dataset.slot)));
   $('.act').textContent = r.activity || '';
   const placed = r.cards.length - loose.length, box = $('#submit');
-  const html = captain ? `<button class="main" id="answer" style="width:100%" ${placed < 4 ? 'disabled' : ''}>${placed < 4 ? `Place ${4 - placed} more to submit` : r.attempt === 1 ? 'Submit answer' : 'Submit final answer'}</button>`
-    : watching ? '' : `<p class="note">${esc(player(st.captainId).name)} submits the answer when you all agree.</p>`;
-  if (box._html !== html) { box.innerHTML = box._html = html; if ($('#answer')) $('#answer').onclick = () => act('answer'); }
+  const need = 4 - placed, agreed = r.agreed.includes(st.you);
+  const html = `${watching ? '' : `<button class="${agreed ? '' : 'main'}" id="agree" aria-pressed="${agreed}" ${need > 0 ? 'disabled' : ''}>${need > 0 ? `Place ${need} more before you agree` : agreed ? 'You agreed. Tap to take it back.' : 'I agree with this board'}</button>
+    <p class="soft">${r.attempt === 1 ? 'It submits' : 'Your final answer submits'} as soon as everyone agrees. Moving a card resets this.</p>`}
+    <ul class="people small">${st.players.filter(p => p.id !== st.spectatorId).map(p => `<li class="${p.connected ? '' : 'away'}"><span class="nm">${esc(p.name)}${p.id === st.you ? ' (you)' : ''}</span><span class="st ${r.agreed.includes(p.id) ? 'done' : ''}">${r.agreed.includes(p.id) ? '✓ Agrees' : p.connected ? 'Not yet' : 'Away'}</span></li>`).join('')}</ul>`;
+  if (box._html !== html) {
+    box.innerHTML = box._html = html;
+    if ($('#agree')) $('#agree').onclick = () => act('agree', { yes: !st.round.agreed.includes(st.you), layout: layout() });
+  }
 }
 
 // Fill a read-only board. Nothing on it can be dragged or turned.
 function fillBoard(root, placed, words) {
   for (const c of placed) {
-    const i = words.findIndex(w => w.id === c.id), el = cardEl(words[i], COLORS[i]);
+    const i = words.findIndex(w => w.id === c.id), el = cardEl(words[i], colorOf(words[i], i));
     delete el.dataset.id; setQuarter(el, c.rot);
     if (c.missed) el.classList.add('missed');
     if (c.ok !== undefined) el.insertAdjacentHTML('beforeend', `<div class="mark ${c.ok ? '' : 'no'}" role="img" aria-label="${c.ok ? 'Right' : 'Wrong'}">${c.ok ? '✓' : '✕'}</div>`);
@@ -340,7 +385,7 @@ function showResult() {
     ${answer ? `<p class="note">The outlined cards are the ones you missed.</p>` : ''}
     <h3>${known ? (left.length === 1 ? "The extra card that didn't belong" : "The extra cards that didn't belong") : 'Not on the board'}</h3><div class="tray"></div>
     ${known ? `<h3>The pairs</h3><ul class="pairs">${st.pairs.map((p, e) => `<li><span>${esc(p[0])} + ${esc(p[1])}</span><b>${esc(st.clues[e])}</b></li>`).join('')}</ul>` : ''}`;
-  left.forEach(c => { const el = cardEl(c, COLORS[st.cards.indexOf(c)]); delete el.dataset.id; setQuarter(el, c.rot); $('.tray', views).append(el); });
+  left.forEach(c => { const el = cardEl(c, colorOf(c, st.cards.indexOf(c))); delete el.dataset.id; setQuarter(el, c.rot); $('.tray', views).append(el); });
   $$('[data-show]', views).forEach(b => b.onclick = () => {
     shown = b.dataset.show === 'answer' ? 'answer' : +b.dataset.show;
     if (shown === 'answer') revealed = true;
@@ -370,6 +415,9 @@ function final(fresh) {
 
 /* ---------- moving cards ---------- */
 const canPlay = () => st && st.phase === 'guessing' && st.you !== st.spectatorId;
+// Must match layout() on the server.
+const layout = () => st.round.cards.filter(c => c.slot !== null).map(c => `${c.slot}:${c.id}:${c.rot}`).sort().join(' ');
+const boardChanged = () => { st.round.agreed = []; };
 const findCard = id => st.round.cards.find(c => c.id === id);
 // Cards keep the way they look on YOUR screen when they cross between the tray and a turned board.
 function moveCard(id, to) {
@@ -382,12 +430,12 @@ function moveCard(id, to) {
   const there = to === null ? null : st.round.cards.find(x => x.slot === to);
   if (there && there.locked) return render();
   if (there) there.slot = c.slot;
-  c.slot = to; c.rot = rot; render();           // show it now; the server's copy follows
+  c.slot = to; c.rot = rot; boardChanged(); render();           // show it now; the server's copy follows
   act('move', { cardId: id, to, rot });
 }
 function turnCard(id) {
   const c = findCard(id); if (!c || c.locked) return;
-  c.rot = mod4(c.rot + 1); render();
+  c.rot = mod4(c.rot + 1); boardChanged(); render();
   act('move', { cardId: id, to: c.slot, rot: c.rot });
 }
 const dropAt = (x, y) => {

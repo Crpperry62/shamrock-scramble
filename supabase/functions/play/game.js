@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import WORDS from './words.js';
 
 const MIN_PLAYERS = 3, MAX_PLAYERS = 6;
+const NUDGE_AFTER = 30_000, NUDGE_REST = 20_000;   // when nudging unlocks, and the gap between nudges
 const PERFECT = 6;            // 4 cards + 2 bonus for a perfect first attempt
 const uid = () => crypto.randomBytes(6).toString('hex');
 const shuffle = a => {
@@ -47,6 +48,7 @@ class Room {
   constructor(code) {
     this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby';
     this.extra = 1;                           // cards mixed in before guessing; more is harder
+    this.last = null;                         // the one person everybody is waiting for, if there is one
     this.pool = []; this.records = []; this.game = null;
     this.channel = 'crosspatch-' + uid();     // Realtime topic, told only to people in the room
   }
@@ -97,7 +99,11 @@ class Room {
     // Reshuffle up front so that no word can appear twice in one game.
     if (this.pool.length < this.players.length * (4 + this.extra) * 4) this.pool = shuffle(WORDS);
     const boards = {};
-    for (const p of this.players) boards[p.id] = { cards: [0, 1, 2, 3].map(() => this.draw()), clues: null, points: null };
+    for (const p of this.players) {
+      // Each card keeps one color on every screen. Dealt at random, so a color never hints at a spot.
+      const colors = shuffle([0, 1, 2, 3, 4, 5, 6]);
+      boards[p.id] = { cards: [0, 1, 2, 3].map(i => ({ ...this.draw(), color: colors[i] })), spare: colors.slice(4), clues: null, points: null };
+    }
     this.game = { boards, order: null, turn: 0, round: null };
     this.phase = 'writing';
   }
@@ -126,14 +132,14 @@ class Room {
 
   beginRound() {
     const g = this.game, b = g.boards[g.order[g.turn]];
-    const cards = shuffle([...b.cards, ...Array.from({ length: this.extra }, () => this.draw())])
-      .map(c => ({ id: c.id, words: c.words, rot: crypto.randomInt(4), slot: null, locked: false }));
-    g.round = { cards, attempt: 1, removed: 0, activity: null, outcome: null, guesses: [] };
+    const cards = shuffle([...b.cards, ...Array.from({ length: this.extra }, (_, i) => ({ ...this.draw(), color: b.spare?.[i] }))])
+      .map(c => ({ id: c.id, words: c.words, color: c.color, rot: crypto.randomInt(4), slot: null, locked: false }));
+    g.round = { cards, attempt: 1, removed: 0, activity: null, outcome: null, guesses: [], agreed: [] };
     this.phase = 'guessing';
   }
 
   get spectatorId() { return this.game && this.game.order ? this.game.order[this.game.turn] : null; }
-  // The host submits. On the host's own board (or if they drop), the next connected guesser does.
+  // Moves the game on from a result: the host, or the next connected guesser on the host's own board.
   get captainId() {
     const s = this.spectatorId, host = this.player(this.hostId);
     if (host && host.connected && host.id !== s) return host.id;
@@ -166,20 +172,63 @@ class Room {
     if (there) { need(!there.locked, 'That spot is already correct.'); there.slot = c.slot; }
     const verb = c.slot === to ? 'turned' : 'moved';
     c.slot = to; c.rot = rot;
+    r.agreed = [];                            // a changed board needs a fresh yes from everyone
     r.activity = `${this.player(id).name} ${verb} a card`;
   }
 
-  submitAnswer(id) {
-    need(this.phase === 'guessing', "It isn't time to submit.");
-    need(id === this.captainId, 'Only the host can submit the answer.');
+  // Identifies exactly what is on the board, so nobody agrees to a board they haven't seen.
+  layout() {
+    return this.game.round.cards.filter(c => c.slot !== null).map(c => `${c.slot}:${c.id}:${c.rot}`).sort().join(' ');
+  }
+  agree(id, { yes, layout }) {
+    need(this.phase === 'guessing', "It isn't time to agree on an answer.");
+    need(id !== this.spectatorId, "This is your board, so you can't help decide.");
+    const r = this.game.round;
+    need(r.cards.filter(c => c.slot !== null).length === 4, 'Place four cards first.');
+    need(!yes || layout === this.layout(), 'The board just changed. Take another look.');
+    r.agreed = (r.agreed || []).filter(x => x !== id);
+    if (yes) r.agreed.push(id);
+    if (this.settled) this.checkAnswer();
+  }
+  // Guessers who still have to agree. People who dropped out don't block.
+  get waitingOn() {
+    const agreed = this.game.round.agreed || [];
+    return this.players.filter(p => p.connected && p.id !== this.spectatorId && !agreed.includes(p.id)).map(p => p.id);
+  }
+  // True once the last guesser has agreed (or the only one left to agree has dropped out).
+  get settled() {
+    return this.phase === 'guessing' && (this.game.round.agreed || []).length > 0 && !this.waitingOn.length;
+  }
+
+  // The only person still to submit clues or agree, or null.
+  get straggler() {
+    let left = [];
+    if (this.phase === 'writing') left = this.players.filter(p => !this.game.boards[p.id].clues).map(p => p.id);
+    if (this.phase === 'guessing' && (this.game.round.agreed || []).length) left = this.waitingOn;
+    return left.length === 1 ? left[0] : null;
+  }
+  trackLast(now = Date.now()) {
+    const id = this.straggler;
+    if (!id) this.last = null;
+    else if (!this.last || this.last.id !== id) this.last = { id, since: now, nudgedAt: null, by: null };
+  }
+  nudge(id, now = Date.now()) {
+    const l = this.last;
+    need(l && l.id === this.straggler, 'Nobody needs a nudge right now.');
+    need(l.id !== id, "You're the one everyone is waiting for!");
+    need(now >= Room.nudgeAt(l), "It's too soon to nudge.");
+    l.nudgedAt = now; l.by = this.player(id).name;
+  }
+  static nudgeAt(l) { return l.nudgedAt ? l.nudgedAt + NUDGE_REST : l.since + NUDGE_AFTER; }
+
+  checkAnswer() {
     const g = this.game, r = g.round, b = g.boards[this.spectatorId];
     const placed = r.cards.filter(c => c.slot !== null);
-    need(placed.length === 4, 'Place four cards first.');
     const right = placed.filter(c => b.cards[c.slot].id === c.id && b.cards[c.slot].rot === c.rot);
     (r.guesses ||= []).push(placed.map(c => ({ id: c.id, slot: c.slot, rot: c.rot, ok: right.includes(c) })));
     if (r.attempt === 1 && right.length < 4) {
       for (const c of placed) if (right.includes(c)) c.locked = true; else c.slot = null;
-      r.attempt = 2; r.removed = 4 - right.length; r.activity = null;
+      r.attempt = 2; r.removed = 4 - right.length; r.activity = null; r.agreed = [];
       return;
     }
     b.points = r.attempt === 1 ? PERFECT : right.length;
@@ -204,8 +253,8 @@ class Room {
   }
 
   // What one player is allowed to know. Guessers never receive the solution.
-  view(id) {
-    const g = this.game;
+  view(id, now = Date.now()) {
+    const g = this.game, l = this.last;
     const v = {
       code: this.code, channel: this.channel, phase: this.phase, extra: this.extra, you: id, hostId: this.hostId, min: MIN_PLAYERS, max: MAX_PLAYERS,
       players: this.players.map(p => ({
@@ -214,6 +263,8 @@ class Room {
         points: g && g.boards[p.id] ? g.boards[p.id].points : null,
       })),
     };
+    // Durations rather than clock times, so a device with the wrong time still counts correctly.
+    v.last = l && { id: l.id, waited: now - l.since, nudgeIn: Math.max(0, Room.nudgeAt(l) - now), nudge: l.nudgedAt, nudgedAgo: l.nudgedAt && now - l.nudgedAt, by: l.by };
     if (this.phase === 'writing') {
       const b = g.boards[id];
       v.board = { cards: b.cards, clues: b.clues, pairs: [0, 1, 2, 3].map(e => pairAt(b.cards, e)) };
@@ -225,7 +276,8 @@ class Room {
         total: this.total(), clues: b.clues, guesses: r.guesses || [],
       });
       if (this.phase === 'guessing') {
-        v.round = { cards: r.cards, attempt: r.attempt, removed: r.removed, activity: r.activity };
+        v.round = { cards: r.cards, attempt: r.attempt, removed: r.removed, activity: r.activity, agreed: r.agreed || [] };
+        v.waitingOn = this.waitingOn;
         if (id === this.spectatorId) v.pairs = [0, 1, 2, 3].map(e => pairAt(b.cards, e));
       } else { v.outcome = r.outcome; v.solution = b.cards; v.cards = r.cards; v.pairs = [0, 1, 2, 3].map(e => pairAt(b.cards, e)); }
     }
