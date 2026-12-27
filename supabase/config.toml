@@ -1,0 +1,6 @@
+project_id = "crosspatch"
+
+# Players have no accounts, so there is no JWT to check.
+# The function checks each player's private room token itself.
+[functions.play]
+verify_jwt = false

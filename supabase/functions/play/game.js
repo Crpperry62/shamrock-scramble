@@ -1,0 +1,238 @@
+// Pure game rules. No networking in here, so every rule can be tested directly.
+import crypto from 'node:crypto';
+import WORDS from './words.js';
+
+const MIN_PLAYERS = 3, MAX_PLAYERS = 6;
+const PERFECT = 6;            // 4 cards + 2 bonus for a perfect first attempt
+const uid = () => crypto.randomBytes(6).toString('hex');
+const shuffle = a => {
+  a = a.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+};
+class RuleError extends Error {}
+const need = (ok, msg) => { if (!ok) throw new RuleError(msg); };
+
+// Slots: 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left.
+// Sides / edges: 0 top, 1 right, 2 bottom, 3 left. rot = clockwise quarter turns.
+const wordAt = (card, side) => card.words[(side - card.rot + 4) % 4];
+const pairAt = (cards, edge) => [wordAt(cards[edge], edge), wordAt(cards[(edge + 1) % 4], edge)];
+
+// Obvious inflections only. Looser "same family" cases (Baker/Bakery) are for the table to call.
+const plain = s => s.normalize('NFKC').toLowerCase().replace(/[\u2019']/g, '');
+function inflects(base, other) {
+  if (base.length < 3) return false;
+  const forms = ['s', 'es', 'ing', 'ed'].map(x => base + x);
+  const last = base.slice(-1);
+  forms.push(base + last + 'ing', base + last + 'ed');
+  if (last === 'e') forms.push(base.slice(0, -1) + 'ing', base + 'd');
+  if (last === 'y') forms.push(base.slice(0, -1) + 'ies', base.slice(0, -1) + 'ied');
+  return forms.includes(other);
+}
+function clueProblem(raw, pair) {
+  const clue = String(raw == null ? '' : raw).trim();
+  if (!clue) return 'Write a clue here.';
+  if (/\s/.test(clue)) return 'A clue is one word, with no spaces.';
+  if ([...clue].length > 20) return 'Keep it to 20 characters.';
+  if (!/[\p{L}\p{N}]/u.test(clue)) return 'Use letters or numbers.';
+  for (const w of pair) {
+    const a = plain(w), b = plain(clue);
+    if (a === b) return `You can't use the keyword "${w}" itself.`;
+    if (inflects(a, b) || inflects(b, a)) return `"${clue}" is in the same word family as "${w}".`;
+  }
+  return null;
+}
+
+class Room {
+  constructor(code) {
+    this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby';
+    this.extra = 1;                           // cards mixed in before guessing; more is harder
+    this.pool = []; this.records = []; this.game = null;
+    this.channel = 'crosspatch-' + uid();     // Realtime topic, told only to people in the room
+  }
+  static from(state) { return Object.assign(new Room(state.code), state); }
+  player(id) { return this.players.find(p => p.id === id); }
+
+  addPlayer(rawName) {
+    const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 16);
+    need(name, 'Enter your name.');
+    const same = this.players.find(p => p.name.toLowerCase() === name.toLowerCase());
+    if (same) {               // dropped out and came back on another device
+      need(!same.connected, 'Someone in this room already has that name.');
+      same.token = crypto.randomBytes(18).toString('hex');
+      return same;
+    }
+    need(this.phase === 'lobby', 'That game has already started. Ask the host to let you in next game.');
+    need(this.players.length < MAX_PLAYERS, `That room is full (${MAX_PLAYERS} players).`);
+    const p = { id: uid(), token: crypto.randomBytes(18).toString('hex'), name, connected: false };
+    this.players.push(p);
+    if (!this.hostId) this.hostId = p.id;
+    return p;
+  }
+
+  passHost() {
+    const next = this.players.find(p => p.connected && p.id !== this.hostId);
+    if (next) this.hostId = next.id;
+  }
+
+  removePlayer(id) {
+    need(this.phase !== 'guessing' && this.phase !== 'result', "Players can't be removed while guessing.");
+    this.players = this.players.filter(p => p.id !== id);
+    if (this.hostId === id) this.hostId = (this.players.find(p => p.connected) || this.players[0] || {}).id || null;
+    if (this.phase === 'writing') {
+      delete this.game.boards[id];
+      if (this.players.length < MIN_PLAYERS) { this.phase = 'lobby'; this.game = null; } else this.maybeStartGuessing();
+    }
+  }
+
+  draw() {
+    if (this.pool.length < 4) this.pool = shuffle(WORDS);
+    return { id: uid(), words: this.pool.splice(0, 4), rot: crypto.randomInt(4) };
+  }
+
+  start(byId) {
+    need(byId === this.hostId, 'Only the host can start.');
+    need(this.phase === 'lobby', 'The game has already started.');
+    need(this.players.length >= MIN_PLAYERS, `You need at least ${MIN_PLAYERS} players.`);
+    // Reshuffle up front so that no word can appear twice in one game.
+    if (this.pool.length < this.players.length * (4 + this.extra) * 4) this.pool = shuffle(WORDS);
+    const boards = {};
+    for (const p of this.players) boards[p.id] = { cards: [0, 1, 2, 3].map(() => this.draw()), clues: null, points: null };
+    this.game = { boards, order: null, turn: 0, round: null };
+    this.phase = 'writing';
+  }
+
+  submitClues(id, clues) {
+    need(this.phase === 'writing', "It isn't time to write clues.");
+    const b = this.game.boards[id];
+    need(Array.isArray(clues) && clues.length === 4, 'Write all four clues.');
+    clues.forEach((c, e) => { const bad = clueProblem(c, pairAt(b.cards, e)); need(!bad, bad); });
+    b.clues = clues.map(c => c.trim());
+    this.maybeStartGuessing();
+  }
+  editClues(id) {
+    need(this.phase === 'writing', 'Everyone has submitted, so clues are locked.');
+    this.game.boards[id].clues = null;
+  }
+
+  maybeStartGuessing() {
+    const ids = this.players.map(p => p.id);
+    if (!ids.every(id => this.game.boards[id].clues)) return;
+    const first = crypto.randomInt(ids.length);       // random first player, then around the table
+    this.game.order = [...ids.slice(first), ...ids.slice(0, first)];
+    this.game.turn = 0;
+    this.beginRound();
+  }
+
+  beginRound() {
+    const g = this.game, b = g.boards[g.order[g.turn]];
+    const cards = shuffle([...b.cards, ...Array.from({ length: this.extra }, () => this.draw())])
+      .map(c => ({ id: c.id, words: c.words, rot: crypto.randomInt(4), slot: null, locked: false }));
+    g.round = { cards, attempt: 1, removed: 0, activity: null, outcome: null };
+    this.phase = 'guessing';
+  }
+
+  get spectatorId() { return this.game && this.game.order ? this.game.order[this.game.turn] : null; }
+  // The host submits. On the host's own board (or if they drop), the next connected guesser does.
+  get captainId() {
+    const s = this.spectatorId, host = this.player(this.hostId);
+    if (host && host.connected && host.id !== s) return host.id;
+    const at = this.players.findIndex(p => p.id === s), n = this.players.length;
+    for (let i = 1; i < n; i++) { const p = this.players[(at + i) % n]; if (p.connected) return p.id; }
+    return null;
+  }
+
+  setExtra(id, n) {
+    need(id === this.hostId, 'Only the host can change that.');
+    need(this.phase === 'lobby', 'Change this before the game starts.');
+    need([1, 2, 3].includes(n), 'Choose 1, 2 or 3 extra cards.');
+    this.extra = n;
+  }
+  // Tie-break: the player to the left of the spectator has the last word.
+  get deciderId() {
+    const o = this.game.order;
+    return o[(this.game.turn + 1) % o.length];
+  }
+
+  move(id, { cardId, to, rot }) {
+    need(this.phase === 'guessing', "It isn't time to place cards.");
+    need(id !== this.spectatorId, "This is your board, so you can't touch the cards.");
+    const r = this.game.round, c = r.cards.find(x => x.id === cardId);
+    need(c, 'That card is gone.');
+    need(!c.locked, 'That card is already correct.');
+    need(to === null || [0, 1, 2, 3].includes(to), 'Bad spot.');
+    need([0, 1, 2, 3].includes(rot), 'Bad rotation.');
+    const there = to === null ? null : r.cards.find(x => x.slot === to && x !== c);
+    if (there) { need(!there.locked, 'That spot is already correct.'); there.slot = c.slot; }
+    const verb = c.slot === to ? 'turned' : 'moved';
+    c.slot = to; c.rot = rot;
+    r.activity = `${this.player(id).name} ${verb} a card`;
+  }
+
+  submitAnswer(id) {
+    need(this.phase === 'guessing', "It isn't time to submit.");
+    need(id === this.captainId, 'Only the host can submit the answer.');
+    const g = this.game, r = g.round, b = g.boards[this.spectatorId];
+    const placed = r.cards.filter(c => c.slot !== null);
+    need(placed.length === 4, 'Place four cards first.');
+    const right = placed.filter(c => b.cards[c.slot].id === c.id && b.cards[c.slot].rot === c.rot);
+    if (r.attempt === 1 && right.length < 4) {
+      for (const c of placed) if (right.includes(c)) c.locked = true; else c.slot = null;
+      r.attempt = 2; r.removed = 4 - right.length; r.activity = null;
+      return;
+    }
+    b.points = r.attempt === 1 ? PERFECT : right.length;
+    r.outcome = { points: b.points, attempt: r.attempt, correct: right.map(c => c.slot) };
+    this.phase = 'result';
+  }
+
+  next(id) {
+    need(this.phase === 'result', 'Nothing to move on from.');
+    need(id === this.hostId || id === this.captainId, 'Only the host can move on.');
+    const g = this.game;
+    if (++g.turn < g.order.length) return this.beginRound();
+    this.phase = 'final';
+    this.records.push({ total: this.total(), max: g.order.length * PERFECT, names: g.order.map(x => this.player(x).name) });
+  }
+  total() { return Object.values(this.game.boards).reduce((n, b) => n + (b.points || 0), 0); }
+
+  again(id) {
+    need(this.phase === 'final', "The game isn't over.");
+    need(id === this.hostId, 'Only the host can start again.');
+    this.phase = 'lobby'; this.game = null;
+  }
+
+  // What one player is allowed to know. Guessers never receive the solution.
+  view(id) {
+    const g = this.game;
+    const v = {
+      code: this.code, channel: this.channel, phase: this.phase, extra: this.extra, you: id, hostId: this.hostId, min: MIN_PLAYERS, max: MAX_PLAYERS,
+      players: this.players.map(p => ({
+        id: p.id, name: p.name, connected: p.connected,
+        submitted: !!(g && g.boards[p.id] && g.boards[p.id].clues),
+        points: g && g.boards[p.id] ? g.boards[p.id].points : null,
+      })),
+    };
+    if (this.phase === 'writing') {
+      const b = g.boards[id];
+      v.board = { cards: b.cards, clues: b.clues, pairs: [0, 1, 2, 3].map(e => pairAt(b.cards, e)) };
+    }
+    if (this.phase === 'guessing' || this.phase === 'result') {
+      const b = g.boards[this.spectatorId], r = g.round;
+      Object.assign(v, {
+        spectatorId: this.spectatorId, captainId: this.captainId, deciderId: this.deciderId, turn: g.turn, turns: g.order.length,
+        total: this.total(), clues: b.clues,
+      });
+      if (this.phase === 'guessing') {
+        v.round = { cards: r.cards, attempt: r.attempt, removed: r.removed, activity: r.activity };
+        if (id === this.spectatorId) v.pairs = [0, 1, 2, 3].map(e => pairAt(b.cards, e));
+      } else { v.outcome = r.outcome; v.solution = b.cards; }
+    }
+    if (this.phase === 'final') {
+      v.total = this.total(); v.best = g.order.length * PERFECT;
+      v.order = g.order; v.records = this.records;
+    }
+    return v;
+  }
+}
+export { Room, RuleError, clueProblem, pairAt, wordAt, MIN_PLAYERS, MAX_PLAYERS };

@@ -1,0 +1,9 @@
+{
+  "name": "shamrock-scramble",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A cooperative word-association party game for 3 to 6 players, joined by room code.",
+  "scripts": { "dev": "node dev.js", "test": "node --test" },
+  "engines": { "node": ">=20" }
+}
