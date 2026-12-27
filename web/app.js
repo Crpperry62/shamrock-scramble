@@ -39,7 +39,8 @@ let queue = Promise.resolve(), pending = 0, loading = false, again = false, last
 function apply(v, mine) {
   if (!me || v.code !== me.code || (st && v.version < st.version)) return;
   if (pending && !mine) return;               // our own newer move is still on its way
-  st = v; st.at = Date.now(); listen(); render(); feelNudge();
+  const before = st;
+  st = v; st.at = Date.now(); listen(); render(); feelNudge(); noticeSubmits(before);
 }
 // Actions run one at a time, in order, so quick turns can't overtake each other.
 function act(type, extra) {
@@ -88,6 +89,17 @@ setInterval(() => { if (me && document.hidden && Date.now() - lastLoad > 20_000)
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 addEventListener('pagehide', () => { if (me && ready) post({ do: 'bye', ...creds() }).catch(() => {}); });
 
+// A small note in the corner when someone else hands in their clues.
+function noticeSubmits(before) {
+  if (!before || before.code !== st.code || before.phase !== 'writing') return;
+  for (const p of st.players) {
+    const was = before.players.find(x => x.id === p.id);
+    if (p.id === st.you || !p.submitted || !was || was.submitted) continue;
+    const el = document.createElement('div');
+    el.textContent = `✓ ${p.name} submitted`;
+    $('#notices').append(el); setTimeout(() => el.remove(), 3000);
+  }
+}
 let toastTimer;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
